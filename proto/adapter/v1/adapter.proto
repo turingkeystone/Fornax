@@ -1,0 +1,75 @@
+// F14 本机 SSH Policy Adapter RPC（设计 §4.1/§4.2/§9.2，规格见
+// docs/specs/F14-ssh-adapter.md）。
+//
+// Gateway Agent 经文件系统 Unix Socket 调用 SSH Policy Adapter（强类型
+// gRPC，服务端创建 socket 并控制 0600 权限）。Adapter 用 Warpgate 管理 API
+// 应用每节点完整 SSH 期望快照（用户、公钥、实例目标、登录账户、Host Key、
+// 角色与授权关系）：与 Warpgate 实际配置比较，先撤销无效授权，再应用新增
+// 及更新，实际核验通过后才登记已应用版本并保存为最后有效授权。
+// SSH 期望快照生成（Controller，F15）与 Warpgate 部署（F20）不在本接口范围。
+syntax = "proto3";
+
+package adapter.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/turingkeystone/fornax/internal/gen/adapter/v1;adapterv1";
+
+// SSHPolicyAdapter 为 SSH Policy Adapter 本机服务（Unix Socket，Agent→Adapter）。
+service SSHPolicyAdapter {
+  // ApplySnapshot 应用 SSH 期望快照（先撤后增 + 逐项核验 + 版本登记，
+  // 设计 §9.2）。核验失败不登记版本；已生效撤权不回滚；重应用幂等。
+  rpc ApplySnapshot(ApplySnapshotRequest) returns (ApplySnapshotResponse);
+  // GetStatus 读取已应用版本 / 最后有效版本 / 最近应用结果（对账与状态上报）。
+  rpc GetStatus(GetStatusRequest) returns (GetStatusResponse);
+  // Health 探测 Adapter 健康与 Warpgate 管理接口可达性（Agent 组件健康
+  // 来源：ssh-adapter / warpgate，F09 名称约定）。
+  rpc Health(HealthRequest) returns (HealthResponse);
+}
+
+// ApplySnapshotRequest 为快照应用请求（F08 SSHApply 映射：version + snapshot）。
+message ApplySnapshotRequest {
+  // version 为 SSH 期望配置版本（单调递增；低于已应用版本拒绝）。
+  int64 version = 1;
+  // snapshot 为完整 SSH 期望快照 JSON（结构见 F14 规格 §3）。
+  bytes snapshot = 2;
+}
+
+// ApplySnapshotResponse 为快照应用结果。无论成功失败均携带当前已应用版本
+// 与最后有效版本（失败时保持既有值，不回退）；error 非空表示应用/核验失败。
+message ApplySnapshotResponse {
+  // applied_version 为当前已登记的应用版本（核验通过才推进）。
+  int64 applied_version = 1;
+  // last_valid_version 为本节点最后有效授权版本。
+  int64 last_valid_version = 2;
+  // error 非空表示应用或核验失败（此时版本不推进）。
+  string error = 3;
+  // verified 表示本次是否经实际核验通过并登记版本。
+  bool verified = 4;
+}
+
+// GetStatusRequest 为状态读取请求。
+message GetStatusRequest {}
+
+// GetStatusResponse 为 Adapter 持久化状态。
+message GetStatusResponse {
+  int64 applied_version = 1;
+  int64 last_valid_version = 2;
+  // applied_at 为最近一次核验通过登记的时刻（无登记为空）。
+  google.protobuf.Timestamp applied_at = 3;
+  // last_error 为最近一次应用失败的错误（成功后清空）。
+  string last_error = 4;
+}
+
+// HealthRequest 为健康探测请求。
+message HealthRequest {}
+
+// HealthResponse 为健康探测结果。
+message HealthResponse {
+  // healthy 为 Adapter 自身健康（本地库可用）。
+  bool healthy = 1;
+  string detail = 2;
+  // warpgate_healthy 为 Warpgate 管理接口可达且认证通过。
+  bool warpgate_healthy = 3;
+  string warpgate_detail = 4;
+}

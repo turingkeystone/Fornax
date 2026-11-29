@@ -1,0 +1,94 @@
+name: fornax-control-plane
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  controller:
+    image: ${IMAGE_REGISTRY:?IMAGE_REGISTRY 须设置（见 .env.example）}/fornax-controller:${IMAGE_TAG:?IMAGE_TAG 须设为发布版本 tag（见 .env.example）}
+    restart: unless-stopped
+    logging: *default-logging
+    user: "1000:1000"
+    entrypoint: ["/usr/local/bin/controller"]
+    env_file:
+      - ./secrets/controller.env
+    environment:
+      FNX_LISTEN_ADDR: "0.0.0.0:8080"
+      FNX_DATABASE_URL: "postgres://fornax:${FNX_PLATFORM_DB_PASSWORD}@postgres-platform:5432/fornax?sslmode=disable"
+      FNX_PUBLIC_URL: "${FNX_PUBLIC_URL:?FNX_PUBLIC_URL 须设为浏览器访问的外部公开基址（见 .env.example）}"
+      FNX_TRUSTED_PROXIES: "${FNX_TRUSTED_PROXIES:-}"
+      FNX_ZITADEL_ISSUER: "${FNX_ZITADEL_ISSUER:?FNX_ZITADEL_ISSUER 须设为外部 ZITADEL 的 issuer URL}"
+      FNX_ZITADEL_REDIRECT_URL: "${FNX_ZITADEL_REDIRECT_URL:-}"
+      FNX_BOOTSTRAP_ADMIN_SUBJECTS: "${FNX_BOOTSTRAP_ADMIN_SUBJECTS:-}"
+      FNX_CREDENTIAL_MASTER_KEY: "${FNX_CREDENTIAL_MASTER_KEY}"
+      FNX_TLS_DNS_NAMES: "${FNX_TLS_DNS_NAMES:-}"
+      FNX_ENROLLMENT_LISTEN_ADDR: "0.0.0.0:8443"
+      FNX_MANAGEMENT_LISTEN_ADDR: "0.0.0.0:9443"
+      FNX_CONTROLLER_ADDR: "${FNX_CONTROLLER_ADDR:?FNX_CONTROLLER_ADDR 须设为节点接入的管理入口 host:port 列表（逗号分隔，可多个 IP/域名，见 .env.example）}"
+      FNX_INTERNAL_LISTEN_ADDR: "0.0.0.0:9080"
+      FNX_INTERNAL_TOKEN: "${FNX_INTERNAL_TOKEN}"
+    networks: [frontend, backend]
+    ports:
+      - "${FNX_PANEL_BIND:-127.0.0.1}:${FNX_PANEL_PORT:-8080}:8080"
+      - "${FNX_ENROLLMENT_PORT:-8444}:8443"
+      - "${FNX_MANAGEMENT_PORT:-9443}:9443"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 30s
+    depends_on:
+      postgres-platform:
+        condition: service_healthy
+
+  worker:
+    image: ${IMAGE_REGISTRY:?IMAGE_REGISTRY 须设置（见 .env.example）}/fornax-controller:${IMAGE_TAG:?IMAGE_TAG 须设为发布版本 tag（见 .env.example）}
+    restart: unless-stopped
+    logging: *default-logging
+    user: "1000:1000"
+    entrypoint: ["/usr/local/bin/worker"]
+    environment:
+      FNX_DATABASE_URL: "postgres://fornax:${FNX_PLATFORM_DB_PASSWORD}@postgres-platform:5432/fornax?sslmode=disable"
+      FNX_CONTROLLER_INTERNAL_URL: "http://controller:9080"
+      FNX_INTERNAL_TOKEN: "${FNX_INTERNAL_TOKEN}"
+      FNX_WORKER_ID: "worker-1"
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "pidof", "worker"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    depends_on:
+      controller:
+        condition: service_healthy
+
+  postgres-platform:
+    image: postgres:19.0
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      POSTGRES_USER: fornax
+      POSTGRES_PASSWORD: "${FNX_PLATFORM_DB_PASSWORD}"
+      POSTGRES_DB: fornax
+      PGDATA: /var/lib/postgresql/data
+    volumes:
+      - platform-db:/var/lib/postgresql/data
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fornax -d fornax"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+networks:
+  frontend:
+  backend:
+
+volumes:
+  platform-db:

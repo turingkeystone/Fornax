@@ -1,0 +1,27 @@
+# F17 受管 NIC 默认配置（设计 docs/design-v0.16.md §8.1）。
+#
+# 接入方式：实例创建参数（与 F12 创建路径对齐）。F12 createPost
+# （internal/executor/lifecycle.go）在实例 Devices 中写入下述 eth0 NIC，
+# 端口隔离/防伪键直接落在实例 NIC 上（非 profile）。选择实例设备而非
+# profile 的理由：F12 已将 root/home 磁盘作为实例设备写入，NIC 同为实例
+# 设备最一致；且用户 Project features.profiles=true（F11），profile 需逐
+# Project 维护，实例设备路径改动最小。本文件为该设备映射的参考留档。
+#
+# 键名经 Incus 7.0 LTS（v7.0.2）官方 doc/config_options.txt
+# devices-nic_bridged 组核对（见 docs/specs/F17-network.md §4）：
+# - security.port_isolation：阻断同桥其他启用端口隔离的 NIC 互访
+#   （L2 桥端口隔离，nic_bridged.go BridgeLinkSetIsolated）。
+# - security.ipv4_filtering：防 IPv4 地址 spoofing（官方语义同时启用
+#   security.mac_filtering）。
+# - security.mac_filtering：防 MAC 地址 spoofing（显式写入，三键齐备）。
+# network= 指向受管网桥（Project restricted.devices.nic=managed 要求，
+# F11 §2）；网桥名经 incus-executor -network-bridge 注入（缺省 incusbr0）。
+#
+# 实例 Devices 片段（YAML 表示，实际经 Incus REST api.InstancesPost 提交）：
+devices:
+  eth0:
+    type: nic
+    network: incusbr0                 # 受管网桥名（与 preseed/executor 一致）
+    security.port_isolation: "true"
+    security.ipv4_filtering: "true"
+    security.mac_filtering: "true"

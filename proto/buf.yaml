@@ -1,0 +1,16 @@
+version: v2
+modules:
+  - path: .
+lint:
+  use:
+    - STANDARD
+  except:
+    # 管理流按设计 §3.3 使用业务消息 AgentMessage/ControllerMessage，
+    # 不采用 <方法名>Request/Response 命名（规格见 docs/specs/F08-channel.md）。
+    - RPC_REQUEST_STANDARD_NAME
+    - RPC_RESPONSE_STANDARD_NAME
+    # 服务名 NodeManagement 由任务规格固定（不带 Service 后缀）。
+    - SERVICE_SUFFIX
+breaking:
+  use:
+    - FILE

@@ -1,0 +1,22 @@
+# F21 构建上下文裁剪（规格 docs/specs/F21-cicd.md）。
+# 上下文为仓库根；各 Dockerfile 仅 COPY 所需路径（Go: cmd/internal/go.mod/go.sum；
+# controller 镜像的前端构建阶段: web/ 源码，产物在镜像内构建后注入 internal/webui/dist）。
+.git
+.github
+bin/
+coverage/
+tmp/
+docs/
+web/node_modules/
+web/dist/
+# 本地内嵌产物不进构建上下文：镜像内以 web 构建阶段结果为准，避免本地产物覆盖。
+internal/webui/dist/
+# 部署运行时产物（含凭据/私钥），绝不入镜像。
+deploy/control-plane/.env
+deploy/control-plane/secrets/
+deploy/control-plane/backups/
+deploy/node/node.env
+deploy/node/ca.crt
+deploy/node/run/
+deploy/node/backups/
+*.log

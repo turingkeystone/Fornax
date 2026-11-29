@@ -1,0 +1,9 @@
+# 部署运行时产物（含凭据），不入仓库。
+.env
+secrets/
+# 部署者提供的面板证书/私钥（默认路径 certs/），不入仓库。
+certs/
+# F22 运维备份归档（含业务数据/凭据密文），不入仓库。
+backups/
+# .env.example 为交付物（占位说明，无真实凭据），须入库；覆盖根 .gitignore 的 .env.* 排除。
+!.env.example

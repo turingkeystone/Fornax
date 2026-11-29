@@ -1,0 +1,15 @@
+node_modules/
+/web/dist/
+/dist/
+bin/
+coverage/
+*.log
+.env
+.env.*
+# .env.example 为部署配置示例交付件（占位说明，无真实凭据），须入库；其余 .env.* 仍忽略。
+!.env.example
+tmp/
+# 面板内嵌产物（make web-embed / 镜像构建时生成）：仅 .gitkeep 占位入库，
+# 真实产物不入仓库（保证无前端产物时 Go 构建仍通过）。
+internal/webui/dist/*
+!internal/webui/dist/.gitkeep

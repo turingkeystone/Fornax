@@ -1,0 +1,615 @@
+// F11/F12 本机 Executor RPC（设计 §4.1/§4.2/§4.3/§5.1/§7，规格见
+// docs/specs/F11-executor-base.md、docs/specs/F12-instance-lifecycle.md）。
+//
+// Gateway Agent 经文件系统 Unix Socket 调用 Incus Executor（强类型 gRPC，
+// 服务端创建 socket 并控制 0600 权限）。业务 RPC 按有限能力定义：状态、
+// Project 隔离、库存、接管、锁诊断、实例生命周期执行（F12：创建/清理/
+// 重建/启停）、存储与资源操作执行（F13：池发现/卷 CRUD/CPU/内存/磁盘/GPU/
+// 漂移恢复）、资源监控采样（F18-fix：PSI/内存/OOM/池/GPU/实例观测）。
+// Executor 单独核验目标归属、类型与操作条件（元数据规范见 F11 规格 §3）。
+syntax = "proto3";
+
+package executor.v1;
+
+import "google/protobuf/timestamp.proto";
+// 监控采样消息复用管理通道定义（F10 §9 契约 Metrics 返回 node.v1.MetricsReport，
+// Agent 侧一一透传，避免重复定义与转换漂移；F18-fix）。
+import "node/v1/management.proto";
+
+option go_package = "github.com/turingkeystone/fornax/internal/gen/executor/v1;executorv1";
+
+// Executor 为 Incus Executor 本机服务（Unix Socket，Agent→Executor）。
+service Executor {
+  // Health 探测 Executor 健康（Incus 连接可达 + 库存就绪）。
+  rpc Health(HealthRequest) returns (HealthResponse);
+  // EnsureProject 幂等创建/核验用户 Project（名称源于稳定内部标识，
+  // restricted + 独立卷命名空间，设计 §5.1）。
+  rpc EnsureProject(EnsureProjectRequest) returns (EnsureProjectResponse);
+  // Inventory 读取库存摘要 JSON（实例/卷/池/网络，供 Agent 对账上报）。
+  rpc Inventory(InventoryRequest) returns (InventoryResponse);
+  // GetInstanceState 读取实例实际状态（可选归属/类型核验）。
+  rpc GetInstanceState(GetInstanceStateRequest) returns (GetInstanceStateResponse);
+  // Execute 执行实例/卷/GPU/漂移恢复任务（F10 §9 契约映射）。F12 填充
+  // 实例生命周期（instance_create/delete/power/rebuild）；F13 填充存储与
+  // 资源（instance_resize/volume_create/delete/resize/gpu_assign/unassign/
+  // drift_restore），均持锁 + 归属/类型/条件/config_version 核验后执行。
+  rpc Execute(ExecuteRequest) returns (ExecuteResponse);
+  // DiscoverPools 读取 Incus 存储池（驱动/容量/使用），供平台登记（F13）。
+  rpc DiscoverPools(DiscoverPoolsRequest) returns (DiscoverPoolsResponse);
+  // CreateVolume 创建独立 filesystem 卷（容量上限 + 平台元数据，F13）。
+  rpc CreateVolume(CreateVolumeRequest) returns (CreateVolumeResponse);
+  // DeleteVolume 删除独立卷：持卷锁核验 Incus 实际引用，仅未使用可删（F13）。
+  rpc DeleteVolume(DeleteVolumeRequest) returns (DeleteVolumeResponse);
+  // ResizeVolume 调整卷容量：相关实例停机核验 + 卷引用重新核验；缩容按
+  // 后端能力报告实际结果（F13）。
+  rpc ResizeVolume(ResizeVolumeRequest) returns (ResizeVolumeResponse);
+  // ResizeInstanceCPU 运行时调整 CPU 上限（limits.cpu），核验实际生效值（F13）。
+  rpc ResizeInstanceCPU(ResizeInstanceCPURequest) returns (ResizeInstanceCPUResponse);
+  // ResizeInstanceMemory 运行时调整内存上限（limits.memory），核验实际生效值（F13）。
+  rpc ResizeInstanceMemory(ResizeInstanceMemoryRequest) returns (ResizeInstanceMemoryResponse);
+  // ResizeRootDisk 停机核验后调整根盘容量（F13）。
+  rpc ResizeRootDisk(ResizeRootDiskRequest) returns (ResizeRootDiskResponse);
+  // AttachGPU 附加物理 GPU：稳定标识→当前 PCI 映射解析 + 驱动/nvidia.runtime
+  // 核验 + 热更新核验（F13）。
+  rpc AttachGPU(AttachGPURequest) returns (AttachGPUResponse);
+  // DetachGPU 移除物理 GPU 设备并核验（F13）。
+  rpc DetachGPU(DetachGPURequest) returns (DetachGPUResponse);
+  // CreateInstance 创建实例并按设计 §7.2 序列初始化（元数据、非依赖
+  // /home 挂载、独立 UID/GID 映射、账户/SSH 初始化、Host 公钥读取）；
+  // 提交后明确失败由本 Job 自动清理（§7.3）。
+  rpc CreateInstance(CreateInstanceRequest) returns (CreateInstanceResponse);
+  // CleanupCreatedInstance 失败清理/删除：仅清理创建 Job 元数据确认的
+  // 实例及根盘，预先创建的独立卷保留（设计 §7.3/§6.3）。
+  rpc CleanupCreatedInstance(CleanupCreatedInstanceRequest) returns (CleanupCreatedInstanceResponse);
+  // RebuildInstance 停机后以原镜像指纹原生 rebuild 根盘，沿用实例
+  // 标识/设备/上限/原卷，完成后保持停止（设计 §7.4）。
+  rpc RebuildInstance(RebuildInstanceRequest) returns (RebuildInstanceResponse);
+  // StartInstance 启动：停机核验 + config_version 校验 + 原卷挂载核验；
+  // 重建后启动补做初始化（设计 §7.4）。
+  rpc StartInstance(StartInstanceRequest) returns (StartInstanceResponse);
+  // StopInstance 停止：运行核验；停机保留配置上限与 GPU 授权（§5.2）。
+  rpc StopInstance(StopInstanceRequest) returns (StopInstanceResponse);
+  // RestartInstance 重启：运行核验 + 挂载核验。
+  rpc RestartInstance(RestartInstanceRequest) returns (RestartInstanceResponse);
+  // TakeoverRecord 读取已有实例真实设备/网络/根盘/Home 位置并持久化。
+  rpc TakeoverRecord(TakeoverRecordRequest) returns (TakeoverRecordResponse);
+  // MarkManaged 显式托管：绑定平台实例标识并登记期望基线。
+  rpc MarkManaged(MarkManagedRequest) returns (MarkManagedResponse);
+  // LockInfo 返回当前本机锁持有快照（诊断）。
+  rpc LockInfo(LockInfoRequest) returns (LockInfoResponse);
+  // Metrics 采样资源监控（PSI/内存/OOM/池/GPU/实例观测，F18-fix 实现）。
+  // 采集来源 procfs/Incus/GPU 接口化、路径可配置；缺失来源降级标注不伪造。
+  rpc Metrics(MetricsRequest) returns (MetricsResponse);
+  // WatchEvents 推送库存变化/漂移/对账完成事件（服务端流）。
+  rpc WatchEvents(WatchEventsRequest) returns (stream ExecutorEvent);
+}
+
+// HealthRequest 为健康探测请求。
+message HealthRequest {}
+
+// HealthResponse 为健康探测结果。
+message HealthResponse {
+  bool healthy = 1;
+  string detail = 2;
+  // incus_version 为宿主机 Incus 服务端版本（连接可达时）。
+  string incus_version = 3;
+}
+
+// EnsureProjectRequest 为 Project 幂等创建/核验请求。
+message EnsureProjectRequest {
+  // internal_id 为用户稳定内部标识 UUID（Project 名 fornax-u-<32hex>）。
+  string internal_id = 1;
+  // limits_containers >0 时设置 Project 容器数量上限（可选）。
+  int64 limits_containers = 2;
+  // allowed_networks 为受管网络允许清单（空=不限制）。
+  repeated string allowed_networks = 3;
+  // allowed_storage_pools 为 Project 级池允许清单（空=不限制）。
+  repeated string allowed_storage_pools = 4;
+}
+
+// EnsureProjectResponse 为 Project 幂等创建/核验结果。
+message EnsureProjectResponse {
+  string project_name = 1;
+  bool created = 2;
+  bool updated = 3;
+}
+
+// InventoryRequest 为库存读取请求。
+message InventoryRequest {
+  // refresh=true 强制立即完整读取（否则返回最近一次对账缓存）。
+  bool refresh = 1;
+}
+
+// InventoryResponse 为库存摘要（JSON 格式见规格 §5）。
+message InventoryResponse {
+  bytes summary = 1;
+  google.protobuf.Timestamp collected_at = 2;
+}
+
+// GetInstanceStateRequest 为实例状态读取请求。
+message GetInstanceStateRequest {
+  string project = 1;
+  string name = 2;
+  // expected_instance_id 非空时先核验元数据归属与类型（fail-closed）。
+  string expected_instance_id = 3;
+}
+
+// GetInstanceStateResponse 为实例实际状态。
+message GetInstanceStateResponse {
+  string status = 1;
+  int32 status_code = 2;
+  // state_json 为 api.InstanceState 完整 JSON（网络/磁盘/内存等）。
+  bytes state_json = 3;
+}
+
+// ExecuteStatus 为执行结果状态（编号与 F08 ReceiptStatus 一致）。
+enum ExecuteStatus {
+  EXECUTE_STATUS_UNSPECIFIED = 0;
+  EXECUTE_STATUS_RUNNING = 1;
+  EXECUTE_STATUS_SUCCEEDED = 2;
+  EXECUTE_STATUS_FAILED = 3;
+  EXECUTE_STATUS_CANCELLED = 4;
+}
+
+// ExecuteRequest 为执行请求（F10 §9 Task 契约映射）。
+message ExecuteRequest {
+  string job_id = 1;
+  string kind = 2;
+  // params 为节点执行参数 JSON（F12 规格 §11 schema，与专用 RPC 字段
+  // 一一对应；Controller 分发富化接入前缺失字段 fail-closed 拒绝）。
+  bytes params = 3;
+  bytes desired_changes = 4;
+  int64 config_version = 5;
+}
+
+// ExecuteResponse 为执行结果（F10 §9 TaskResult 契约映射）。
+message ExecuteResponse {
+  ExecuteStatus status = 1;
+  bytes result = 2;
+  string error = 3;
+  // submitted 表示是否已提交底层 Incus（断连处置语义，设计 §3.4）。
+  bool submitted = 4;
+}
+
+// AccountMapping 为平台下发的 Linux 账户映射（ZITADEL 原始用户名 +
+// 稳定 UID/GID；Executor 复核数字身份/保留名/冲突，设计 §7.1）。
+message AccountMapping {
+  string username = 1;
+  int64 uid = 2;
+  int64 gid = 3;
+}
+
+// VolumeRef 为独立卷引用（Incus 节点本地标识 + 平台卷 UUID）。
+message VolumeRef {
+  string pool = 1;
+  string name = 2;
+  string volume_id = 3;
+}
+
+// CreateInstanceRequest 为实例创建请求（设计 §7.2，F12 规格 §4）。
+message CreateInstanceRequest {
+  string job_id = 1;
+  // instance_id 为平台实例 UUID（写入 user.fornax.instance_id 元数据）。
+  string instance_id = 2;
+  string project = 3;
+  string name = 4;
+  // image_fingerprint 为所选镜像指纹（64 位 hex，本地缓存镜像）。
+  string image_fingerprint = 5;
+  // idmap_size >0 时设置 security.idmap.size（独立映射恒 isolated）。
+  int64 idmap_size = 6;
+  // cpu_limit/memory_limit_bytes >0 时设置上限（Limit-only，§5.2）。
+  int64 cpu_limit = 7;
+  int64 memory_limit_bytes = 8;
+  string root_disk_pool = 9;
+  int64 root_disk_size_bytes = 10;
+  // volume 为挂载到 /home 的独立卷（可选，非依赖方式，§6.3）。
+  VolumeRef volume = 11;
+  AccountMapping account = 12;
+  // node_ssh_public_key 为本节点 SSH Client 公钥（authorized_keys
+  // 只登记此密钥，设计 §9.1）。
+  string node_ssh_public_key = 13;
+  int64 config_version = 14;
+}
+
+// CreateInstanceResponse 为创建结果（result 含 Host 公钥/账户/状态）。
+message CreateInstanceResponse {
+  ExecuteStatus status = 1;
+  bytes result = 2;
+  string error = 3;
+  bool submitted = 4;
+}
+
+// CleanupCreatedInstanceRequest 为失败清理/删除请求（设计 §7.3）。
+message CleanupCreatedInstanceRequest {
+  // job_id 为本次清理任务标识。
+  string job_id = 1;
+  // creation_job_id 为原创建 Job（清理范围限定其元数据确认的对象）。
+  string creation_job_id = 2;
+  string instance_id = 3;
+  string project = 4;
+  string name = 5;
+  // volume 为须保留的独立卷（清理后核验仍存在）。
+  VolumeRef volume = 6;
+}
+
+// CleanupCreatedInstanceResponse 为清理结果（result 含卷保留核验）。
+message CleanupCreatedInstanceResponse {
+  ExecuteStatus status = 1;
+  bytes result = 2;
+  string error = 3;
+  bool submitted = 4;
+}
+
+// RebuildInstanceRequest 为重建请求（设计 §7.4，原镜像指纹）。
+message RebuildInstanceRequest {
+  string job_id = 1;
+  string instance_id = 2;
+  string project = 3;
+  string name = 4;
+  // image_fingerprint 为原镜像指纹（平台期望配置记录，原样重建）。
+  string image_fingerprint = 5;
+  int64 config_version = 6;
+  VolumeRef volume = 7;
+}
+
+// RebuildInstanceResponse 为重建结果（result 含前置状态快照）。
+message RebuildInstanceResponse {
+  ExecuteStatus status = 1;
+  bytes result = 2;
+  string error = 3;
+  bool submitted = 4;
+}
+
+// StartInstanceRequest 为启动请求（停机核验 + 挂载核验 + 重建后初始化）。
+message StartInstanceRequest {
+  string job_id = 1;
+  string instance_id = 2;
+  string project = 3;
+  string name = 4;
+  int64 config_version = 5;
+  VolumeRef volume = 6;
+}
+
+// StartInstanceResponse 为启动结果。
+message StartInstanceResponse {
+  ExecuteStatus status = 1;
+  bytes result = 2;
+  string error = 3;
+  bool submitted = 4;
+}
+
+// StopInstanceRequest 为停止请求（停机保留配置上限与 GPU 授权）。
+message StopInstanceRequest {
+  string job_id = 1;
+  string instance_id = 2;
+  string project = 3;
+  string name = 4;
+  int64 config_version = 5;
+}
+
+// StopInstanceResponse 为停止结果。
+message StopInstanceResponse {
+  ExecuteStatus status = 1;
+  bytes result = 2;
+  string error = 3;
+  bool submitted = 4;
+}
+
+// RestartInstanceRequest 为重启请求。
+message RestartInstanceRequest {
+  string job_id = 1;
+  string instance_id = 2;
+  string project = 3;
+  string name = 4;
+  int64 config_version = 5;
+  VolumeRef volume = 6;
+}
+
+// RestartInstanceResponse 为重启结果。
+message RestartInstanceResponse {
+  ExecuteStatus status = 1;
+  bytes result = 2;
+  string error = 3;
+  bool submitted = 4;
+}
+
+// TakeoverRecordRequest 为接管记录请求。
+message TakeoverRecordRequest {
+  string project = 1;
+  string name = 2;
+}
+
+// Takeover 为接管记录（真实设备/网络/根盘/Home 位置，设计 §4.2）。
+message Takeover {
+  string project = 1;
+  string name = 2;
+  // instance_id 为显式托管后绑定的平台实例标识（未托管为空）。
+  string instance_id = 3;
+  // devices_json 为实例全量设备配置 JSON。
+  bytes devices_json = 4;
+  // networks_json 为网络实际状态 JSON（nic 设备 + 运行地址）。
+  bytes networks_json = 5;
+  // root_disk_json 为根盘设备配置 JSON。
+  bytes root_disk_json = 6;
+  // home_location 为 Home 数据位置（pool+source 卷引用或 source 路径）。
+  string home_location = 7;
+  bool managed = 8;
+  google.protobuf.Timestamp recorded_at = 9;
+  google.protobuf.Timestamp managed_at = 10;
+}
+
+// TakeoverRecordResponse 为接管记录结果。
+message TakeoverRecordResponse {
+  Takeover record = 1;
+}
+
+// MarkManagedRequest 为显式托管请求。
+message MarkManagedRequest {
+  string project = 1;
+  string name = 2;
+  // instance_id 为绑定的平台实例标识 UUID（必需）。
+  string instance_id = 3;
+}
+
+// MarkManagedResponse 为显式托管结果。
+message MarkManagedResponse {
+  Takeover record = 1;
+}
+
+// LockInfoRequest 为锁诊断请求。
+message LockInfoRequest {}
+
+// LockHeld 为一条当前锁持有记录。
+message LockHeld {
+  // kind 为资源种类（instance/volume/gpu，锁顺序 instance→volume→gpu）。
+  string kind = 1;
+  string id = 2;
+  string job_id = 3;
+  google.protobuf.Timestamp acquired_at = 4;
+}
+
+// LockInfoResponse 为锁持有快照。
+message LockInfoResponse {
+  repeated LockHeld held = 1;
+}
+
+// MetricsRequest 为监控采样请求。
+message MetricsRequest {}
+
+// MetricsResponse 为监控采样结果（F18-fix，字段与 node.v1.MetricsReport 对齐，
+// Agent 一一透传）。storage_pools.pool_id 留空（Controller 按池名解析平台 UUID）；
+// gpus.gpu_id 填设备稳定标识（NVIDIA UUID，Controller 按目录解析平台 UUID）；
+// degraded_sources 为缺失来源降级标注（来源: 原因）。
+message MetricsResponse {
+  google.protobuf.Timestamp sampled_at = 1;
+  node.v1.Pressure cpu_pressure = 2;
+  node.v1.Pressure memory_pressure = 3;
+  node.v1.Pressure io_pressure = 4;
+  node.v1.MemoryUsage memory = 5;
+  node.v1.OOMStats oom = 6;
+  repeated node.v1.StoragePoolUsage storage_pools = 7;
+  repeated node.v1.GPUUsage gpus = 8;
+  repeated node.v1.InstanceObservation instance_observations = 9;
+  repeated string degraded_sources = 10;
+}
+
+// WatchEventsRequest 为事件订阅请求。
+message WatchEventsRequest {}
+
+// InventoryChange 为库存变化摘要（lifecycle 事件来源）。
+message InventoryChange {
+  string resource_kind = 1;
+  string resource_id = 2;
+  string change_kind = 3;
+  bytes summary = 4;
+  google.protobuf.Timestamp occurred_at = 5;
+}
+
+// DriftItem 为配置漂移（期望 vs 实际快照，设计 §4.2）。
+message DriftItem {
+  string resource_kind = 1;
+  string resource_id = 2;
+  bytes desired_snapshot = 3;
+  bytes actual_snapshot = 4;
+  google.protobuf.Timestamp detected_at = 5;
+}
+
+// ReconcileNotice 为一次完整对账完成通知。
+message ReconcileNotice {
+  google.protobuf.Timestamp completed_at = 1;
+  // reason 为对账触发原因（periodic/event/reconnect/startup/manual）。
+  string reason = 2;
+  uint32 drift_count = 3;
+}
+
+// ExecutorEvent 为推送事件（按业务类型 oneof）。
+message ExecutorEvent {
+  oneof body {
+    InventoryChange change = 1;
+    DriftItem drift = 2;
+    ReconcileNotice reconciled = 3;
+  }
+}
+
+// --- F13 存储与资源操作（设计 §5.2/§6，规格 docs/specs/F13-storage-resources.md）---
+
+// DiscoverPoolsRequest 为存储池发现请求。
+message DiscoverPoolsRequest {}
+
+// PoolInfo 为一个已发现存储池（驱动/容量/使用）。
+message PoolInfo {
+  string name = 1;
+  string driver = 2;
+  string status = 3;
+  uint64 total_bytes = 4;
+  uint64 used_bytes = 5;
+  uint64 available_bytes = 6;
+}
+
+// DiscoverPoolsResponse 为存储池发现结果（供平台登记）。
+message DiscoverPoolsResponse {
+  repeated PoolInfo pools = 1;
+}
+
+// CreateVolumeRequest 为独立卷创建请求（容量上限 + 平台元数据）。
+message CreateVolumeRequest {
+  string job_id = 1;
+  // volume_id 为平台卷 UUID（写入 user.fornax.volume_id 元数据）。
+  string volume_id = 2;
+  string project = 3;
+  string pool = 4;
+  string name = 5;
+  int64 size_bytes = 6;
+  // allowed_pools 为 Project 获准池名清单（空=不限制，默认允许本节点全部已登记池）。
+  repeated string allowed_pools = 7;
+  int64 config_version = 8;
+}
+
+// CreateVolumeResponse 为卷创建结果。
+message CreateVolumeResponse {
+  ExecuteStatus status = 1;
+  bytes result = 2;
+  string error = 3;
+  bool submitted = 4;
+}
+
+// DeleteVolumeRequest 为独立卷删除请求（持卷锁核验实际引用，仅未使用可删）。
+message DeleteVolumeRequest {
+  string job_id = 1;
+  string volume_id = 2;
+  string project = 3;
+  string pool = 4;
+  string name = 5;
+}
+
+// DeleteVolumeResponse 为卷删除结果。
+message DeleteVolumeResponse {
+  ExecuteStatus status = 1;
+  bytes result = 2;
+  string error = 3;
+  bool submitted = 4;
+}
+
+// InstanceRef 为实例节点本地引用（卷调整关联实例锁定与停机核验用）。
+message InstanceRef {
+  string instance_id = 1;
+  string project = 2;
+  string name = 3;
+}
+
+// ResizeVolumeRequest 为卷容量调整请求（相关实例停机后调整）。
+message ResizeVolumeRequest {
+  string job_id = 1;
+  string volume_id = 2;
+  string project = 3;
+  string pool = 4;
+  string name = 5;
+  int64 size_bytes = 6;
+  // instance 为当前关联实例（可选，锁定与停机核验用）。
+  InstanceRef instance = 7;
+  int64 config_version = 8;
+}
+
+// ResizeVolumeResponse 为卷容量调整结果（缩容按后端能力报告实际结果）。
+message ResizeVolumeResponse {
+  ExecuteStatus status = 1;
+  bytes result = 2;
+  string error = 3;
+  bool submitted = 4;
+}
+
+// ResizeInstanceCPURequest 为 CPU 上限运行时调整请求。
+message ResizeInstanceCPURequest {
+  string job_id = 1;
+  string instance_id = 2;
+  string project = 3;
+  string name = 4;
+  int64 cpu_limit = 5;
+  int64 config_version = 6;
+}
+
+// ResizeInstanceCPUResponse 为 CPU 调整结果（result 含实际生效值）。
+message ResizeInstanceCPUResponse {
+  ExecuteStatus status = 1;
+  bytes result = 2;
+  string error = 3;
+  bool submitted = 4;
+}
+
+// ResizeInstanceMemoryRequest 为内存上限运行时调整请求。
+message ResizeInstanceMemoryRequest {
+  string job_id = 1;
+  string instance_id = 2;
+  string project = 3;
+  string name = 4;
+  int64 memory_limit_bytes = 5;
+  int64 config_version = 6;
+}
+
+// ResizeInstanceMemoryResponse 为内存调整结果（result 含实际生效值）。
+message ResizeInstanceMemoryResponse {
+  ExecuteStatus status = 1;
+  bytes result = 2;
+  string error = 3;
+  bool submitted = 4;
+}
+
+// ResizeRootDiskRequest 为根盘容量调整请求（停机核验后调整）。
+message ResizeRootDiskRequest {
+  string job_id = 1;
+  string instance_id = 2;
+  string project = 3;
+  string name = 4;
+  int64 root_disk_size_bytes = 5;
+  // volume 为关联卷（磁盘调整锁定，与 F05 冲突键一致）。
+  VolumeRef volume = 6;
+  int64 config_version = 7;
+}
+
+// ResizeRootDiskResponse 为根盘调整结果。
+message ResizeRootDiskResponse {
+  ExecuteStatus status = 1;
+  bytes result = 2;
+  string error = 3;
+  bool submitted = 4;
+}
+
+// AttachGPURequest 为物理 GPU 附加请求（稳定标识→当前 PCI 映射解析）。
+message AttachGPURequest {
+  string job_id = 1;
+  string instance_id = 2;
+  string project = 3;
+  string name = 4;
+  // gpu_id 为平台 GPU UUID（确定性设备名 gpu-<hex>）。
+  string gpu_id = 5;
+  // device_id 为 GPU 稳定标识（NVIDIA UUID 或 PCI 地址）。
+  string device_id = 6;
+  int64 config_version = 7;
+}
+
+// AttachGPUResponse 为 GPU 附加结果（result 含当前 PCI 映射/驱动核验）。
+message AttachGPUResponse {
+  ExecuteStatus status = 1;
+  bytes result = 2;
+  string error = 3;
+  bool submitted = 4;
+}
+
+// DetachGPURequest 为物理 GPU 移除请求。
+message DetachGPURequest {
+  string job_id = 1;
+  string instance_id = 2;
+  string project = 3;
+  string name = 4;
+  string gpu_id = 5;
+  string device_id = 6;
+  int64 config_version = 7;
+}
+
+// DetachGPUResponse 为 GPU 移除结果。
+message DetachGPUResponse {
+  ExecuteStatus status = 1;
+  bytes result = 2;
+  string error = 3;
+  bool submitted = 4;
+}

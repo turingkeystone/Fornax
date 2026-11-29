@@ -1,0 +1,418 @@
+/* Fornax 面板全局样式：设计令牌、材质层、即时反馈与过渡。
+   局部调整放各 SFC 的 scoped style；此文件只放令牌与跨组件通用规则。
+   口径：材质/排版/即时反馈/可中断过渡/减弱动态（管理后台，点缀克制）。 */
+
+:root {
+  color-scheme: light dark;
+
+  /* 间距阶梯 */
+  --fx-space-1: 4px;
+  --fx-space-2: 8px;
+  --fx-space-3: 12px;
+  --fx-space-4: 16px;
+  --fx-space-5: 24px;
+  --fx-space-6: 32px;
+
+  /* 圆角 */
+  --fx-radius-sm: 10px;
+  --fx-radius-md: 14px;
+
+  /* 两档阴影：静置卡片 / 浮动抬升 */
+  --fx-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 16px rgba(0, 0, 0, 0.05);
+  --fx-shadow-2: 0 2px 6px rgba(0, 0, 0, 0.07), 0 12px 32px rgba(0, 0, 0, 0.1);
+
+  /* 系统字体栈 */
+  --fx-font-sans: system-ui, -apple-system, 'Segoe UI', Roboto, 'PingFang SC',
+    'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
+  --fx-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+
+  /* 字号阶梯（rem，随用户字号设置缩放） */
+  --fx-text-xs: 0.75rem;
+  --fx-text-sm: 0.8125rem;
+  --fx-text-base: 0.875rem;
+  --fx-text-md: 1rem;
+  --fx-text-lg: 1.25rem;
+  --fx-text-xl: 1.5rem;
+  --fx-text-display: 2rem;
+
+  /* 语义色（浅色模式取高对比变体，保证浅底上的文字对比度） */
+  --fx-success: #248a3d;
+  --fx-warning: #c93400;
+  --fx-danger: #d70015;
+  --fx-info: #0066cc;
+  --fx-neutral: #6e6e73;
+
+  /* 表面与文字 */
+  --fx-bg-page: #f5f5f7;
+  --fx-bg-surface: #ffffff;
+  --fx-text-1: #1d1d1f;
+  --fx-text-2: #515154;
+  --fx-text-3: #86868b;
+  --fx-border-1: #d2d2d7;
+  --fx-border-2: #e8e8ed;
+  --fx-border-3: #f0f0f2;
+  --fx-fill-1: #f5f5f7;
+  --fx-fill-2: #fafafa;
+
+  /* 材质：半透明 + 模糊；重材质（侧边栏）比轻材质（顶栏）更实 */
+  --fx-glass-bg: rgba(255, 255, 255, 0.72);
+  --fx-glass-bg-heavy: rgba(246, 246, 248, 0.82);
+  --fx-edge-color: rgba(0, 0, 0, 0.07);
+  --fx-mix-base: #ffffff;
+
+  /* 过渡：仅 transform/opacity，进出同曲线 */
+  --fx-ease: cubic-bezier(0.32, 0.72, 0, 1);
+  --fx-duration: 0.32s;
+  --fx-duration-fast: 0.24s;
+
+  /* ---- Element Plus 令牌对齐 ---- */
+  --el-font-family: var(--fx-font-sans);
+  --el-color-primary: var(--fx-info);
+  --el-color-success: var(--fx-success);
+  --el-color-warning: var(--fx-warning);
+  --el-color-danger: var(--fx-danger);
+  --el-color-error: var(--fx-danger);
+  --el-color-info: var(--fx-neutral);
+  --el-border-radius-base: 8px;
+  --el-border-radius-small: 6px;
+  --el-bg-color: var(--fx-bg-surface);
+  --el-bg-color-page: var(--fx-bg-page);
+  --el-bg-color-overlay: var(--fx-bg-surface);
+  --el-text-color-primary: var(--fx-text-1);
+  --el-text-color-regular: var(--fx-text-2);
+  --el-text-color-secondary: var(--fx-text-3);
+  --el-text-color-placeholder: var(--fx-text-3);
+  --el-border-color: var(--fx-border-1);
+  --el-border-color-light: var(--fx-border-2);
+  --el-border-color-lighter: var(--fx-border-3);
+  --el-border-color-extra-light: var(--fx-border-3);
+  --el-fill-color: var(--fx-fill-1);
+  --el-fill-color-light: var(--fx-fill-1);
+  --el-fill-color-lighter: var(--fx-fill-2);
+  --el-fill-color-blank: var(--fx-bg-surface);
+  --el-mask-color: rgba(0, 0, 0, 0.45);
+  --el-box-shadow-light: var(--fx-shadow-1);
+  --el-box-shadow: var(--fx-shadow-2);
+  --el-dialog-border-radius: var(--fx-radius-md);
+  --el-messagebox-border-radius: var(--fx-radius-md);
+  --el-table-row-hover-bg-color: var(--fx-fill-1);
+  --el-table-header-bg-color: var(--fx-fill-1);
+  --el-table-border-color: var(--fx-border-3);
+}
+
+/* 语义色的浅色派生（标签/警报底色）：随明暗主题混合基色切换 */
+:root {
+  --el-color-primary-light-3: color-mix(in srgb, var(--el-color-primary) 70%, var(--fx-mix-base));
+  --el-color-primary-light-5: color-mix(in srgb, var(--el-color-primary) 50%, var(--fx-mix-base));
+  --el-color-primary-light-7: color-mix(in srgb, var(--el-color-primary) 30%, var(--fx-mix-base));
+  --el-color-primary-light-8: color-mix(in srgb, var(--el-color-primary) 20%, var(--fx-mix-base));
+  --el-color-primary-light-9: color-mix(in srgb, var(--el-color-primary) 10%, var(--fx-mix-base));
+  --el-color-primary-dark-2: color-mix(in srgb, var(--el-color-primary) 80%, black);
+  --el-color-success-light-3: color-mix(in srgb, var(--el-color-success) 70%, var(--fx-mix-base));
+  --el-color-success-light-5: color-mix(in srgb, var(--el-color-success) 50%, var(--fx-mix-base));
+  --el-color-success-light-7: color-mix(in srgb, var(--el-color-success) 30%, var(--fx-mix-base));
+  --el-color-success-light-8: color-mix(in srgb, var(--el-color-success) 20%, var(--fx-mix-base));
+  --el-color-success-light-9: color-mix(in srgb, var(--el-color-success) 10%, var(--fx-mix-base));
+  --el-color-success-dark-2: color-mix(in srgb, var(--el-color-success) 80%, black);
+  --el-color-warning-light-3: color-mix(in srgb, var(--el-color-warning) 70%, var(--fx-mix-base));
+  --el-color-warning-light-5: color-mix(in srgb, var(--el-color-warning) 50%, var(--fx-mix-base));
+  --el-color-warning-light-7: color-mix(in srgb, var(--el-color-warning) 30%, var(--fx-mix-base));
+  --el-color-warning-light-8: color-mix(in srgb, var(--el-color-warning) 20%, var(--fx-mix-base));
+  --el-color-warning-light-9: color-mix(in srgb, var(--el-color-warning) 10%, var(--fx-mix-base));
+  --el-color-warning-dark-2: color-mix(in srgb, var(--el-color-warning) 80%, black);
+  --el-color-danger-light-3: color-mix(in srgb, var(--el-color-danger) 70%, var(--fx-mix-base));
+  --el-color-danger-light-5: color-mix(in srgb, var(--el-color-danger) 50%, var(--fx-mix-base));
+  --el-color-danger-light-7: color-mix(in srgb, var(--el-color-danger) 30%, var(--fx-mix-base));
+  --el-color-danger-light-8: color-mix(in srgb, var(--el-color-danger) 20%, var(--fx-mix-base));
+  --el-color-danger-light-9: color-mix(in srgb, var(--el-color-danger) 10%, var(--fx-mix-base));
+  --el-color-danger-dark-2: color-mix(in srgb, var(--el-color-danger) 80%, black);
+  --el-color-error-light-3: color-mix(in srgb, var(--el-color-error) 70%, var(--fx-mix-base));
+  --el-color-error-light-5: color-mix(in srgb, var(--el-color-error) 50%, var(--fx-mix-base));
+  --el-color-error-light-7: color-mix(in srgb, var(--el-color-error) 30%, var(--fx-mix-base));
+  --el-color-error-light-8: color-mix(in srgb, var(--el-color-error) 20%, var(--fx-mix-base));
+  --el-color-error-light-9: color-mix(in srgb, var(--el-color-error) 10%, var(--fx-mix-base));
+  --el-color-error-dark-2: color-mix(in srgb, var(--el-color-error) 80%, black);
+  --el-color-info-light-3: color-mix(in srgb, var(--el-color-info) 70%, var(--fx-mix-base));
+  --el-color-info-light-5: color-mix(in srgb, var(--el-color-info) 50%, var(--fx-mix-base));
+  --el-color-info-light-7: color-mix(in srgb, var(--el-color-info) 30%, var(--fx-mix-base));
+  --el-color-info-light-8: color-mix(in srgb, var(--el-color-info) 20%, var(--fx-mix-base));
+  --el-color-info-light-9: color-mix(in srgb, var(--el-color-info) 10%, var(--fx-mix-base));
+  --el-color-info-dark-2: color-mix(in srgb, var(--el-color-info) 80%, black);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fx-success: #30d158;
+    --fx-warning: #ff9f0a;
+    --fx-danger: #ff453a;
+    --fx-info: #0a84ff;
+    --fx-neutral: #98989d;
+    --fx-bg-page: #101012;
+    --fx-bg-surface: #1c1c1e;
+    --fx-text-1: #f5f5f7;
+    --fx-text-2: #c7c7cc;
+    --fx-text-3: #98989d;
+    --fx-border-1: #3a3a3c;
+    --fx-border-2: #2c2c2e;
+    --fx-border-3: #26262a;
+    --fx-fill-1: #26262a;
+    --fx-fill-2: #232326;
+    --fx-glass-bg: rgba(28, 28, 30, 0.72);
+    --fx-glass-bg-heavy: rgba(22, 22, 24, 0.84);
+    --fx-edge-color: rgba(0, 0, 0, 0.45);
+    --fx-mix-base: #1c1c1e;
+    --fx-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4), 0 4px 16px rgba(0, 0, 0, 0.35);
+    --fx-shadow-2: 0 2px 6px rgba(0, 0, 0, 0.5), 0 12px 32px rgba(0, 0, 0, 0.45);
+    --el-mask-color: rgba(0, 0, 0, 0.65);
+    --el-fill-color-dark: #3a3a3c;
+    --el-fill-color-darker: #48484a;
+    --el-disabled-bg-color: var(--fx-fill-1);
+    --el-disabled-text-color: var(--fx-text-3);
+    --el-disabled-border-color: var(--fx-border-2);
+  }
+}
+
+/* ---- 基础排版：字距/行高随字号变化 ---- */
+body {
+  margin: 0;
+  font-family: var(--fx-font-sans);
+  font-size: var(--fx-text-base);
+  line-height: 1.5;
+  letter-spacing: 0;
+  color: var(--fx-text-1);
+  background: var(--fx-bg-page);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+h1,
+.fx-display {
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+  font-weight: 700;
+}
+h2 {
+  letter-spacing: -0.015em;
+  line-height: 1.25;
+}
+h3,
+h4 {
+  letter-spacing: -0.01em;
+  line-height: 1.35;
+}
+
+/* ---- 材质层：侧边栏/顶栏半透明 + 模糊，内容在其下滚动 ---- */
+.fx-glass {
+  background: var(--fx-glass-bg);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+}
+.fx-glass-heavy {
+  background: var(--fx-glass-bg-heavy);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+}
+
+/* 浮动层与内容交界：渐变遮罩替代 1px 硬边框 */
+.fx-edge-bottom {
+  position: relative;
+}
+.fx-edge-bottom::after {
+  content: '';
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  height: 10px;
+  background: linear-gradient(to bottom, var(--fx-edge-color), transparent);
+  pointer-events: none;
+}
+.fx-edge-right {
+  position: relative;
+}
+.fx-edge-right::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 100%;
+  width: 10px;
+  background: linear-gradient(to right, var(--fx-edge-color), transparent);
+  pointer-events: none;
+}
+
+/* ---- 卡片：柔和阴影 + 圆角，hover 微抬升 ---- */
+.el-card {
+  border: none;
+  border-radius: var(--fx-radius-md);
+  box-shadow: var(--fx-shadow-1);
+  transition: transform 150ms ease-out, box-shadow 150ms ease-out;
+}
+.el-card:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--fx-shadow-2);
+}
+.el-card__header {
+  border-bottom: 1px solid var(--el-border-color-lighter);
+  padding: var(--fx-space-3) var(--fx-space-5);
+  font-weight: 600;
+}
+.el-card__body {
+  padding: var(--fx-space-5);
+}
+
+/* ---- 即时反馈：按下即缩放，hover 与 active 明确区分 ---- */
+.el-button {
+  transition: transform 100ms ease-out, color 150ms ease-out,
+    background-color 150ms ease-out, border-color 150ms ease-out;
+}
+.el-button:not(.is-disabled):active {
+  transform: scale(0.97);
+}
+.el-button:focus-visible {
+  outline: 2px solid var(--el-color-primary);
+  outline-offset: 2px;
+}
+
+/* ---- 表格：行 hover 背景，表头加重 ---- */
+.el-table th.el-table__cell {
+  font-weight: 600;
+  color: var(--fx-text-2);
+}
+
+/* ---- 侧边菜单：选中态强调色 + 背景 ---- */
+.layout-menu .el-menu-item {
+  height: 40px;
+  line-height: 40px;
+  margin: 2px var(--fx-space-2);
+  border-radius: 8px;
+}
+.layout-menu .el-menu-item:hover {
+  background: var(--el-fill-color-light);
+}
+.layout-menu .el-menu-item.is-active {
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
+  font-weight: 600;
+}
+
+/* ---- 状态标签：统一圆角与字重，半透明表面上不用灰字 ---- */
+.el-tag.fx-status {
+  border: none;
+  border-radius: 999px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+/* ---- 弹窗/确认框过渡：transform/opacity，右进右出 ---- */
+.dialog-fade-enter-active {
+  animation: fx-overlay-in var(--fx-duration) var(--fx-ease) both;
+}
+.dialog-fade-leave-active {
+  animation: fx-overlay-out var(--fx-duration-fast) var(--fx-ease) both;
+}
+.dialog-fade-enter-active .el-overlay-dialog {
+  animation: fx-panel-in var(--fx-duration) var(--fx-ease) both;
+}
+.dialog-fade-leave-active .el-overlay-dialog {
+  animation: fx-panel-out var(--fx-duration-fast) var(--fx-ease) both;
+}
+.fade-in-linear-enter-active .el-overlay-message-box {
+  animation: fx-panel-in var(--fx-duration) var(--fx-ease) both;
+}
+.fade-in-linear-leave-active .el-overlay-message-box {
+  animation: fx-panel-out var(--fx-duration-fast) var(--fx-ease) both;
+}
+@keyframes fx-overlay-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes fx-overlay-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes fx-panel-in {
+  from { opacity: 0; transform: translate3d(32px, 0, 0) scale(0.98); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes fx-panel-out {
+  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  to { opacity: 0; transform: translate3d(32px, 0, 0) scale(0.98); }
+}
+
+/* ---- 路由切换过渡 ---- */
+.page-enter-active,
+.page-leave-active {
+  transition: opacity var(--fx-duration) var(--fx-ease), transform var(--fx-duration) var(--fx-ease);
+}
+.page-enter-from {
+  opacity: 0;
+  transform: translateY(10px);
+}
+.page-leave-to {
+  opacity: 0;
+  transform: translateY(-6px);
+}
+
+/* ---- 减弱动态：退化为 200ms 淡入淡出，去掉位移与缩放 ---- */
+@media (prefers-reduced-motion: reduce) {
+  .page-enter-active,
+  .page-leave-active {
+    transition: opacity 200ms ease;
+  }
+  .page-enter-from,
+  .page-leave-to {
+    transform: none;
+  }
+  .dialog-fade-enter-active,
+  .dialog-fade-leave-active,
+  .fade-in-linear-enter-active,
+  .fade-in-linear-leave-active {
+    animation: fx-overlay-in 200ms ease both;
+  }
+  .dialog-fade-leave-active,
+  .fade-in-linear-leave-active {
+    animation-name: fx-overlay-out;
+  }
+  .dialog-fade-enter-active .el-overlay-dialog,
+  .dialog-fade-leave-active .el-overlay-dialog,
+  .fade-in-linear-enter-active .el-overlay-message-box,
+  .fade-in-linear-leave-active .el-overlay-message-box {
+    animation: fx-overlay-in 200ms ease both;
+  }
+  .dialog-fade-leave-active .el-overlay-dialog,
+  .fade-in-linear-leave-active .el-overlay-message-box {
+    animation-name: fx-overlay-out;
+  }
+  .el-button:not(.is-disabled):active {
+    transform: none;
+  }
+  .el-card,
+  .el-card:hover {
+    transform: none;
+    transition: box-shadow 150ms ease-out;
+  }
+}
+
+/* ---- 降低透明度：材质变实色、去模糊 ---- */
+@media (prefers-reduced-transparency: reduce) {
+  .fx-glass,
+  .fx-glass-heavy {
+    background: var(--fx-bg-surface);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
+/* ---- 高对比：实色背景 + 明确边框 ---- */
+@media (prefers-contrast: more) {
+  .fx-glass,
+  .fx-glass-heavy {
+    background: var(--fx-bg-surface);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  .el-card {
+    border: 1px solid var(--el-border-color);
+  }
+}

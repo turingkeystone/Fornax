@@ -1,0 +1,45 @@
+# 节点 Incus 初始化配置（设计 §6.1/§8.1/§10.5）。
+# 完整 preseed，供 `incus admin init --preseed` 非交互初始化本机 Incus。
+# 键名经 Incus 7.0 LTS（v7.0.2）官方 doc/config_options.txt 与 shared/api/init.go 核对。
+#
+# ${FNX_*} 占位符由 init-incus.sh 按 node.env 渲染到 run/incus-rendered.yaml，
+# 本文件保持模板形态；也可以直接改本文件的固定值（渲染只替换占位符）。
+#
+# 存储：source 指向部署者已创建的专用 zpool 或 dataset（docs/deployment/zfs.md）。
+# Incus 假定全权管理该源，勿在其下手动维护子 dataset。
+storage_pools:
+  - name: ${FNX_STORAGE_POOL}
+    driver: zfs
+    config:
+      source: ${FNX_ZFS_SOURCE}
+
+# 网络：每节点一个受管桥；首版仅节点本地 IPv4 网段（ipv6.address: none）。
+# - Incus 提供 DHCP/DNS（dnsmasq），LXC 经 NAT 访问公网（ipv4.nat: "true"）。
+# - 保留 Incus 自有防火墙规则（ipv4.firewall: "true"）：Incus 在其独立 nftables
+#   命名空间生成 DHCP/DNS 放行、转发放行与 NAT（官方 howto/network_bridge_firewalld.md）。
+# - 受管 NIC 的端口隔离/防伪键写入实例 NIC（network/nic-defaults.yaml），不在网桥 config 内。
+networks:
+  - name: ${FNX_BRIDGE_NAME}          # 受管网桥名（须与 incus-executor 的网桥配置一致；缺省 incusbr0）
+    type: bridge
+    project: default                 # 网桥置于 default project；用户 Project 经 restricted.networks.access 引用
+    config:
+      bridge.driver: native          # native Linux bridge（非 openvswitch）
+      ipv4.address: ${FNX_BRIDGE_IPV4}   # 网桥 IPv4 网段（CIDR，如 10.20.0.1/24）
+      ipv4.nat: "true"               # LXC 经 NAT 访问公网（Incus 生成 masquerade）
+      ipv4.dhcp: "true"              # Incus dnsmasq 提供 DHCPv4
+      ipv4.dhcp.ranges: ${FNX_BRIDGE_DHCP_RANGE}  # DHCP 地址池（FIRST-LAST；留空则用网段内除网关外全部）
+      ipv4.dhcp.expiry: ${FNX_BRIDGE_DHCP_EXPIRY} # 租约有效期（缺省 1h）
+      ipv4.firewall: "true"          # 保留 Incus 防火墙规则（DHCP/DNS/转发放行）
+      ipv4.routing: "true"           # 允许网桥进出路由
+      ipv6.address: none             # 首版不启用 IPv6（设计 §8.1）
+      dns.domain: ${FNX_BRIDGE_DNS_DOMAIN}  # DNS 域（缺省 incus；容器名 <instance>.<domain> 可解析）
+      dns.mode: managed              # Incus 生成静态 DNS 记录
+
+# default profile 根盘落在上述存储池（实例创建按 Project 配额另行设置）。
+profiles:
+  - name: default
+    devices:
+      root:
+        path: /
+        pool: ${FNX_STORAGE_POOL}
+        type: disk

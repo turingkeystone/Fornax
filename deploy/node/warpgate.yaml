@@ -1,0 +1,37 @@
+# F20 节点 Warpgate 配置模板（v0.30.4，设计 docs/design-v0.16.md §9）。
+# 规格见 docs/specs/F20-node-deploy.md。deploy.sh 复制到 run/warpgate.yaml
+# 并属主 1000:1000 后绑定挂载到容器 /data/warpgate.yaml（WARPGATE_CONFIG）。
+#
+# 配置键经 v0.30.4 官方源码核对（warpgate-common/src/config/mod.rs、
+# config/defaults.rs、warpgate/src/config.rs）：
+# - database_url：sqlite 路径相对配置目录解析并追加 db.sqlite3
+#   （warpgate-core/src/db/mod.rs connect_to_db）；sqlite:/data/db →
+#   /data/db/db.sqlite3（持久化卷）。WAL + busy_timeout 30s（官方）。
+# - ssh.enable/listen：SSH 监听（容器内 2222，经 Docker 发布到宿主机）。
+# - ssh.keys：Host Key 遗留导入目录 + Client Key 导入目录（ensure_host_keys/
+#   ensure_client_keys，warpgate-protocol-ssh/src/keys.rs）。Host Key 持久化在
+#   数据库（Parameters 行）；Client Key 由 Agent 写入 client-ed25519，首启导入
+#   数据库作为默认 Client Key（目标认证 key_id 空即用此密钥，F14 §2）。
+# - ssh.host_key_verification：仅首次创建数据库参数行时种子化；此后由管理 API
+#   拥有。本平台设 auto_reject（fail-closed：LXC Host Key 经 Adapter 预登记
+#   known-hosts，未知/变更 Host Key 拒绝，设计 §7.2/§9.2）。deploy.sh 另经
+#   PUT /parameters 强制（重跑收敛）。
+# - http.listen：管理 API + 原生管理界面（仅 mgmt-net 内部网络，不发布）。
+#   HTTP 监听强制 TLS（run.rs spawn_supervisor requires_tls=true），证书由
+#   deploy.sh 生成（自签，SAN=warpgate）；Adapter 经 SSL_CERT_FILE 信任。
+# - 浏览器客户端（web_clients_enabled）与录制（recordings_enable）为数据库
+#   参数（非配置文件项，warpgate-admin/src/api/parameters.rs）：默认
+#   web_clients_enabled=true、recordings_enable=false。deploy.sh 经
+#   PUT /parameters 关闭 web_clients_enabled（首版关闭浏览器客户端，设计 §9.3）
+#   并显式 recordings_enable=false。recordings 配置段已弃用（不写入）。
+# - 其余协议（mysql/postgres/kubernetes/vnc/rdp）默认 enable=false，不启用。
+database_url: sqlite:/data/db
+ssh:
+  enable: true
+  listen: 0.0.0.0:2222
+  keys: /data/keys
+  host_key_verification: auto_reject
+http:
+  listen: 0.0.0.0:8888
+  certificate: /data/tls.certificate.pem
+  key: /data/tls.key.pem

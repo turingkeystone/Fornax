@@ -1,0 +1,125 @@
+name: fornax-node
+
+services:
+  gateway-agent:
+    image: ${IMAGE_REGISTRY:?IMAGE_REGISTRY 须设置（见 node.env.example）}/fornax-gateway-agent:${IMAGE_TAG:?IMAGE_TAG 须设为发布版本 tag（见 node.env.example）}
+    restart: unless-stopped
+    user: "1000:1000"
+    environment:
+      FNX_GW_NODE_ID: "${FNX_NODE_ID}"
+      FNX_GW_CONTROLLER_ADDR: "${FNX_CONTROLLER_ADDR}"
+      FNX_GW_ENROLLMENT_ADDR: "${FNX_ENROLLMENT_ADDR}"
+      FNX_GW_CA_CERT: "/certs/ca.crt"
+      FNX_GW_JWT_KEY: "${FNX_JWT_KEY_B64}"
+      FNX_GW_STATE_DIR: "/state"
+      FNX_GW_SSH_KEY_DIR: "/warpgate-keys"
+      FNX_GW_EXECUTOR_SOCKET: "/run/incus-executor/executor.sock"
+      FNX_GW_ADAPTER_SOCKET: "/run/ssh-policy-adapter/adapter.sock"
+      FNX_GW_TLS_SERVER_NAME: "${FNX_TLS_SERVER_NAME:-localhost}"
+    volumes:
+      - ./run/agent-state:/state
+      - ./run/warpgate-keys:/warpgate-keys
+      - ./run/executor-sock:/run/incus-executor
+      - ./run/adapter-sock:/run/ssh-policy-adapter
+      - ./run/certs/ca.crt:/certs/ca.crt:ro
+    networks: [agent-net]
+    healthcheck:
+      test: ["CMD", "test", "-f", "/state/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 60
+      start_period: 10s
+
+  incus-executor:
+    image: ${IMAGE_REGISTRY:?IMAGE_REGISTRY 须设置（见 node.env.example）}/fornax-incus-executor:${IMAGE_TAG:?IMAGE_TAG 须设为发布版本 tag（见 node.env.example）}
+    restart: unless-stopped
+    user: "1000:1000"
+    group_add:
+      - "${FNX_INCUS_SOCKET_GID}"
+    environment:
+      FNX_EX_INCUS_SOCKET: "/var/lib/incus/unix.socket"
+      FNX_EX_SOCKET: "/run/incus-executor/executor.sock"
+      FNX_EX_STATE_DIR: "/state"
+      FNX_EX_NETWORK_BRIDGE: "${FNX_BRIDGE_NAME:-incusbr0}"
+      FNX_EX_PROC_ROOT: "/host/proc"
+    volumes:
+      - ./run/executor-state:/state
+      - ./run/executor-sock:/run/incus-executor
+      - ${FNX_INCUS_SOCKET:-/var/lib/incus/unix.socket}:/var/lib/incus/unix.socket
+      - /proc:/host/proc:ro
+    networks: []
+    healthcheck:
+      test: ["CMD", "test", "-S", "/run/incus-executor/executor.sock"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+
+  ssh-policy-adapter:
+    image: ${IMAGE_REGISTRY:?IMAGE_REGISTRY 须设置（见 node.env.example）}/fornax-ssh-policy-adapter:${IMAGE_TAG:?IMAGE_TAG 须设为发布版本 tag（见 node.env.example）}
+    restart: unless-stopped
+    user: "1000:1000"
+    environment:
+      FNX_AD_WARPGATE_ADDR: "https://warpgate:8888"
+      FNX_AD_WARPGATE_TOKEN: "${FNX_WARPGATE_ADMIN_TOKEN}"
+      FNX_AD_SOCKET: "/run/ssh-policy-adapter/adapter.sock"
+      FNX_AD_STATE_DIR: "/state"
+      SSL_CERT_FILE: "/certs/warpgate.crt"
+    volumes:
+      - ./run/adapter-state:/state
+      - ./run/adapter-sock:/run/ssh-policy-adapter
+      - ./run/warpgate-tls.crt:/certs/warpgate.crt:ro
+    networks: [mgmt-net]
+    healthcheck:
+      test: ["CMD", "test", "-S", "/run/ssh-policy-adapter/adapter.sock"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+    depends_on:
+      warpgate:
+        condition: service_healthy
+
+  warpgate:
+    image: ghcr.io/warp-tech/warpgate:0.30.4
+    restart: unless-stopped
+    user: "1000:1000"
+    command: ["run", "--enable-admin-token"]
+    environment:
+      WARPGATE_ADMIN_TOKEN: "${FNX_WARPGATE_ADMIN_TOKEN}"
+    volumes:
+      - ./run/warpgate-data:/data
+      - ./run/warpgate-keys:/data/keys
+      - ./run/warpgate.yaml:/data/warpgate.yaml
+      - ./run/warpgate-tls.crt:/data/tls.certificate.pem
+      - ./run/warpgate-tls.key:/data/tls.key.pem
+    networks: [mgmt-net, ssh-net]
+    ports:
+      - "${FNX_WARPGATE_SSH_BIND:-0.0.0.0}:${FNX_WARPGATE_SSH_PORT:-2222}:2222"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/warpgate", "healthcheck"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 20s
+    depends_on:
+      gateway-agent:
+        condition: service_healthy
+
+networks:
+  agent-net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${FNX_AGENT_CIDR:-172.21.0.0/24}
+  mgmt-net:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: ${FNX_MGMT_CIDR:-172.22.0.0/24}
+  ssh-net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${FNX_WARPGATE_CIDR:-172.20.0.0/24}

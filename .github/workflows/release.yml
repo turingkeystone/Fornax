@@ -1,0 +1,132 @@
+# Release: build and push four images to ghcr.io.
+# Version tags (vX.Y.Z) also package the deploy bundle and attach it to the Release.
+# Pushes to dev build the same images with a rolling dev tag only.
+# Least privilege: contents read at top level; packages write for images,
+# contents write for the bundle job. Credentials come from secrets.GITHUB_TOKEN only.
+name: Release
+
+on:
+  push:
+    branches:
+      - dev
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Publish ${{ matrix.image }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: fornax-controller
+            dockerfile: deploy/docker/controller.Dockerfile
+          - image: fornax-gateway-agent
+            dockerfile: deploy/docker/gateway-agent.Dockerfile
+          - image: fornax-incus-executor
+            dockerfile: deploy/docker/incus-executor.Dockerfile
+          - image: fornax-ssh-policy-adapter
+            dockerfile: deploy/docker/ssh-policy-adapter.Dockerfile
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate semver tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "tag must be stable semver vX.Y.Z: $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+      - uses: docker/login-action@v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tags and labels
+        id: meta
+        uses: docker/metadata-action@v6.2.0
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}
+          flavor: latest=false
+          tags: |
+            type=semver,pattern={{version}},enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            type=sha,prefix=sha-,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            type=raw,value=dev,enable=${{ github.ref == 'refs/heads/dev' }}
+      - name: Build timestamp
+        id: date
+        run: echo "value=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@v7.4.0
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          push: true
+          platforms: linux/amd64
+          provenance: false
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ github.ref_name }}
+            COMMIT=${{ github.sha }}
+            DATE=${{ steps.date.outputs.value }}
+      - name: Image summary
+        env:
+          IMAGE: ${{ matrix.image }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          # Backticks and %s in the format string are literals; single quotes are intended.
+          # shellcheck disable=SC2016
+          {
+            printf '## %s\n\n```\n%s\ndigest: %s\n```\n\n' \
+              "$IMAGE" "$TAGS" "$DIGEST"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-bundle:
+    name: Deploy bundle
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: publish
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate semver tag
+        run: |
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "tag must be stable semver vX.Y.Z: $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+      - name: Package bundle
+        run: |
+          bash deploy/package.sh "${GITHUB_REF_NAME#v}" "${{ github.repository_owner }}" dist
+      - name: Upload to Release
+        env:
+          GH_TOKEN: "*** secrets.GITHUB_TOKEN }}"
+        run: |
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+              --title "$GITHUB_REF_NAME" --notes "Images on ghcr.io; deploy bundle attached below."
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber \
+            dist/fornax-deploy-*.tar.gz dist/fornax-deploy-*.tar.gz.sha256
+      - name: Bundle summary
+        run: |
+          {
+            printf '## Deploy bundle\n\n```\n'
+            ls -l dist
+            cat dist/*.sha256
+            printf '```\n'
+          } >> "$GITHUB_STEP_SUMMARY"

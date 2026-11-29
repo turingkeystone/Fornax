@@ -1,0 +1,310 @@
+// F08 管理通道（设计 §3.3/§3.4/§10.1，规格见 docs/specs/F08-channel.md）。
+//
+// 一个 gRPC 双向管理流承担心跳、节点能力、任务分发与回执、资源变化和 SSH
+// 配置快照；监控指标使用独立的一次请求式（unary）gRPC 上报。管理消息按业务
+// 类型定义 Protobuf 结构。每次连接有独立连接代次（generation），Controller
+// 据此识别过期回执。
+//
+// 身份不来自消息字段：管理入口为 mTLS，节点身份由客户端证书门控核验
+// （internal/enroll.Gate）；消息内 node_id 仅作一致性校验。
+syntax = "proto3";
+
+package node.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/turingkeystone/fornax/internal/gen/node/v1;nodev1";
+
+// NodeManagement 为 Controller 侧管理服务，挂载在 F07 管理 mTLS 入口
+// （与续期 HTTP 路由同监听，经 HTTP/2 路由）。
+service NodeManagement {
+  // Stream 为双向管理流：连接建立后节点首先发送 Hello，Controller 以
+  // HelloAck 分配连接代次；随后承载心跳/回执/资源事件/SSH 状态/对账报告
+  // （Agent→Controller）与任务分发/SSH 快照/对账请求/回执确认/取消
+  // （Controller→Agent）。
+  rpc Stream(stream AgentMessage) returns (stream ControllerMessage);
+  // ReportMetrics 为独立的一次请求式监控指标上报（设计 §3.3/§10.1）。
+  rpc ReportMetrics(MetricsReport) returns (MetricsAck);
+}
+
+// SyncStatus 为节点同步状态（与 nodes.sync_status 取值对应）。
+enum SyncStatus {
+  SYNC_STATUS_UNSPECIFIED = 0;
+  SYNC_STATUS_UNKNOWN = 1;
+  SYNC_STATUS_SYNCING = 2;
+  SYNC_STATUS_SYNCED = 3;
+  SYNC_STATUS_FAILED = 4;
+}
+
+// ReceiptStatus 为任务回执状态。RUNNING 为进度回执（仅持久化）；
+// SUCCEEDED/FAILED 为最终回执（持久化并把任务置最终态、释放资源锁）；
+// CANCELLED 为取消执行回执（仅持久化证据，任务状态由 Controller 管理）。
+enum ReceiptStatus {
+  RECEIPT_STATUS_UNSPECIFIED = 0;
+  RECEIPT_STATUS_RUNNING = 1;
+  RECEIPT_STATUS_SUCCEEDED = 2;
+  RECEIPT_STATUS_FAILED = 3;
+  RECEIPT_STATUS_CANCELLED = 4;
+}
+
+// PendingReceipt 为未确认回执摘要（Hello 携带）：节点保留回执至 Controller
+// 已持久化确认（设计 §3.4）；重连后按摘要重发完整回执，代次为原执行代次。
+message PendingReceipt {
+  string job_id = 1;
+  int64 generation = 2;
+}
+
+// ComponentHealth 为依赖组件健康（Incus Executor / SSH Policy Adapter /
+// Warpgate 等，设计 §3.3：节点是否接受管理写入由连接、应用心跳、依赖组件
+// 健康及同步状态共同判断）。
+message ComponentHealth {
+  string name = 1;
+  bool healthy = 2;
+  string detail = 3;
+}
+
+// Hello 为连接首消息：节点标识、agent 版本、能力、未确认回执摘要。
+message Hello {
+  string node_id = 1;
+  string agent_version = 2;
+  // capabilities 为节点能力 JSON（与 nodes.capabilities 对应）。
+  bytes capabilities = 3;
+  repeated PendingReceipt pending_receipts = 4;
+}
+
+// Heartbeat 为应用心跳（初始 15s 一次，45s 超时判定，设计 §3.3）。
+message Heartbeat {
+  google.protobuf.Timestamp sent_at = 1;
+  bool app_healthy = 2;
+  repeated ComponentHealth components = 3;
+  SyncStatus sync_status = 4;
+}
+
+// TaskReceipt 为任务回执：job 身份、执行代次、状态、结果与执行记录。
+message TaskReceipt {
+  string job_id = 1;
+  // generation 为任务执行时的连接代次；重连重发保留原代次（须在 Hello
+  // 未确认回执摘要中声明），其余回执须等于当前连接代次。
+  int64 generation = 2;
+  ReceiptStatus status = 3;
+  // result 为结果 JSON（最终回执写入 jobs.result）。
+  bytes result = 4;
+  string error = 5;
+  // submitted 表示是否已提交给底层（Incus/Warpgate），供断连处置
+  // 取消或待核对（设计 §3.4）。
+  bool submitted = 6;
+  google.protobuf.Timestamp started_at = 7;
+  google.protobuf.Timestamp finished_at = 8;
+}
+
+// InventoryChange 为库存变化摘要（资源种类/标识/变化类型/摘要 JSON）。
+message InventoryChange {
+  string resource_kind = 1;
+  string resource_id = 2;
+  string change_kind = 3;
+  bytes summary = 4;
+}
+
+// DriftItem 为配置漂移摘要（期望与实际快照，设计 §4.2）。
+message DriftItem {
+  string resource_kind = 1;
+  string resource_id = 2;
+  bytes desired_snapshot = 3;
+  bytes actual_snapshot = 4;
+}
+
+// ResourceEvent 为资源变化/漂移报告。
+message ResourceEvent {
+  google.protobuf.Timestamp sent_at = 1;
+  repeated InventoryChange changes = 2;
+  repeated DriftItem drifts = 3;
+}
+
+// SSHApplyStatus 为 SSH 配置应用状态：已应用版本与最后有效版本
+// （与 ssh_snapshots.applied_version / last_valid_version 对应）。
+message SSHApplyStatus {
+  int64 applied_version = 1;
+  int64 last_valid_version = 2;
+  google.protobuf.Timestamp applied_at = 3;
+  // error 非空表示应用失败（版本不推进）。
+  string error = 4;
+}
+
+// ReconcileReport 为对账报告：库存/未决任务/SSH 状态摘要（设计 §3.4：
+// 重连先恢复回执、核对实际状态、更新库存并应用当前授权）。
+message ReconcileReport {
+  google.protobuf.Timestamp sent_at = 1;
+  bytes inventory_summary = 2;
+  repeated string pending_job_ids = 3;
+  int64 ssh_applied_version = 4;
+  int64 ssh_last_valid_version = 5;
+  SyncStatus sync_status = 6;
+}
+
+// AgentMessage 为管理流 Agent→Controller 消息（按业务类型 oneof）。
+message AgentMessage {
+  oneof body {
+    Hello hello = 1;
+    Heartbeat heartbeat = 2;
+    TaskReceipt receipt = 3;
+    ResourceEvent resource_event = 4;
+    SSHApplyStatus ssh_status = 5;
+    ReconcileReport reconcile_report = 6;
+  }
+}
+
+// HelloAck 为连接确认：分配连接代次并指示初始对账。
+message HelloAck {
+  int64 generation = 1;
+  // need_reconcile=true 时节点先恢复回执、核对库存/未决任务/SSH 授权，
+  // 再恢复管理写入（设计 §3.3/§3.4）。
+  bool need_reconcile = 2;
+  google.protobuf.Timestamp server_time = 3;
+}
+
+// TaskDispatch 为任务分发：job 身份、种类、原始参数、期望配置、配置版本。
+message TaskDispatch {
+  string job_id = 1;
+  string kind = 2;
+  // params 为任务原始参数 JSON（jobs.params）。
+  bytes params = 3;
+  // desired_changes 为期望配置 JSON（jobs.desired_changes）。
+  bytes desired_changes = 4;
+  // config_version 为目标资源期望配置版本（instances/volumes.config_version；
+  // 无版本化目标时为 0）。
+  int64 config_version = 5;
+}
+
+// SSHApply 为 SSH 配置快照下发：版本与完整快照（设计 §9.2）。
+message SSHApply {
+  int64 version = 1;
+  bytes snapshot = 2;
+}
+
+// ReconcileRequest 为完整对账请求（初始周期 60s，由 F09 编排）。
+message ReconcileRequest {
+  string reason = 1;
+}
+
+// ReceiptAck 为回执持久化确认：节点保留回执至收到本确认（设计 §3.4）。
+// rejected=true 表示回执被拒绝（过期代次/归属不符等），节点可丢弃该回执。
+message ReceiptAck {
+  string job_id = 1;
+  int64 generation = 2;
+  // receipt_id 为已持久化回执行标识（job_receipts.id）。
+  string receipt_id = 3;
+  google.protobuf.Timestamp persisted_at = 4;
+  bool rejected = 5;
+  string reject_reason = 6;
+}
+
+// TaskCancel 为任务取消指令（设计 §3.4：未提交任务取消；已提交操作可完成）。
+message TaskCancel {
+  string job_id = 1;
+  string reason = 2;
+}
+
+// ControllerMessage 为管理流 Controller→Agent 消息（按业务类型 oneof）。
+message ControllerMessage {
+  oneof body {
+    HelloAck hello_ack = 1;
+    TaskDispatch task_dispatch = 2;
+    SSHApply ssh_apply = 3;
+    ReconcileRequest reconcile_request = 4;
+    ReceiptAck receipt_ack = 5;
+    TaskCancel task_cancel = 6;
+  }
+}
+
+// PressureStall 为 PSI 压力停顿采样（some/full 各自；avg 为百分比，
+// total 为累计微秒；Linux 压力停顿信息，设计 §10.1）。
+message PressureStall {
+  double avg10 = 1;
+  double avg60 = 2;
+  double avg300 = 3;
+  uint64 total_us = 4;
+}
+
+// Pressure 为一路 PSI 压力（some/full）。
+message Pressure {
+  PressureStall some = 1;
+  PressureStall full = 2;
+}
+
+// MemoryUsage 为内存采样：区分上限（total）与实际使用（used）。
+message MemoryUsage {
+  uint64 total_bytes = 1;
+  uint64 used_bytes = 2;
+  uint64 available_bytes = 3;
+}
+
+// OOMStats 为 OOM 采样（累计击杀数与最近事件时间）。
+message OOMStats {
+  uint64 kill_count = 1;
+  google.protobuf.Timestamp last_event_at = 2;
+}
+
+// StoragePoolUsage 为存储池实际使用采样（区分容量上限与实际使用）。
+message StoragePoolUsage {
+  string pool_id = 1;
+  string name = 2;
+  string driver = 3;
+  uint64 used_bytes = 4;
+  uint64 total_bytes = 5;
+}
+
+// GPUUsage 为 GPU 显存占用采样（区分显存上限与实际使用）。
+message GPUUsage {
+  string gpu_id = 1;
+  uint32 index = 2;
+  uint64 memory_used_bytes = 3;
+  uint64 memory_total_bytes = 4;
+}
+
+// InstanceUsage 为实例运行中实际用量（Incus 实例状态 API，F18-fix）。
+// CPU 为累计核时间（纳秒）；内存为实际使用/可见总量（字节）。
+message InstanceUsage {
+  int64 cpu_usage_ns = 1;
+  int64 memory_usage_bytes = 2;
+  int64 memory_total_bytes = 3;
+}
+
+// InstanceObservation 为单实例实际状态观测（F18-fix，供 instances.observed_state）。
+// instance_id 为平台实例 UUID（节点侧 user.fornax.instance_id 元数据）；
+// usage 仅运行中可观测（停机为 nil，不伪造）；disk_usage_bytes 按磁盘设备名
+// 记录实际使用（根盘 root 与独立卷设备，Incus 状态 API 停机亦可读）。
+message InstanceObservation {
+  string instance_id = 1;
+  string project = 2;
+  string name = 3;
+  string status = 4;
+  int32 status_code = 5;
+  InstanceUsage usage = 6;
+  map<string, int64> disk_usage_bytes = 7;
+  google.protobuf.Timestamp observed_at = 8;
+}
+
+// MetricsReport 为监控指标上报（独立 unary，初始 10s 一次，设计 §3.3/§10.1）。
+// storage_pools.pool_id/gpus.gpu_id 节点侧可留空/填设备稳定标识，由 Controller
+// 按节点目录解析为平台 UUID（F18-fix）；instance_observations 为实例观测
+// （Controller 同事务更新 observed_state/observed_at）；degraded_sources 为
+// 缺失采集来源降级标注（来源: 原因，不伪造数据）。
+message MetricsReport {
+  string node_id = 1;
+  google.protobuf.Timestamp sampled_at = 2;
+  Pressure cpu_pressure = 3;
+  Pressure memory_pressure = 4;
+  Pressure io_pressure = 5;
+  MemoryUsage memory = 6;
+  OOMStats oom = 7;
+  repeated StoragePoolUsage storage_pools = 8;
+  repeated GPUUsage gpus = 9;
+  repeated InstanceObservation instance_observations = 10;
+  repeated string degraded_sources = 11;
+}
+
+// MetricsAck 为指标上报确认。
+message MetricsAck {
+  int64 samples_recorded = 1;
+  google.protobuf.Timestamp persisted_at = 2;
+}

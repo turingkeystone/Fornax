@@ -1,0 +1,8 @@
+# 部署运行时产物（含凭据/私钥），不入仓库。
+node.env
+ca.crt
+run/
+# F22 运维备份归档（含私钥/凭据），不入仓库。
+backups/
+# node.env.example 为交付物（占位说明，无真实凭据），须入库。
+!node.env.example
